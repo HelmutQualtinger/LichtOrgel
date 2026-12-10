@@ -3373,6 +3373,12 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
         this.muted = m;
         if (speakerGain && audioContext) speakerGain.gain.setTargetAtTime(m ? 0 : 1, audioContext.currentTime, 0.05);
         if (m && speechSupported) { speechSynthesis.cancel(); caption.classList.remove("visible"); }
+      },
+      // Ton freigeben, ohne dass in die Seite selbst geklickt wurde: wirkt wie der erste Klick
+      unlock() {
+        if (!audioContext || audioContext.state === "running") return;
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+        audioContext.resume().catch(() => {});
       }
     } : null;
     window.lichtorgelEmbed = embed;
@@ -3404,6 +3410,22 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
         g.drawImage(el, dx, dy, dw, dh);
       }
       g.globalAlpha = 1;
+      drawEmbedTicker(g, c.width);
+    }
+
+    // Die Laufschrift ist HTML und käme sonst nicht an die Wand: groß ins Bild zeichnen,
+    // damit man sie auch aus einiger Entfernung lesen kann
+    function drawEmbedTicker(g, width) {
+      const el = document.getElementById("ticker");
+      const text = el.textContent;
+      if (el.hidden || !text) return;
+      g.fillStyle = "rgba(6, 4, 14, .75)";
+      g.fillRect(0, 0, width, 68);
+      g.font = "bold 46px system-ui, sans-serif";
+      g.textBaseline = "middle";
+      g.fillStyle = "#fff";
+      const span = width + g.measureText(text).width;
+      g.fillText(text, width - (performance.now() * 0.11) % span, 36);
     }
 
     function drawLevels() {
