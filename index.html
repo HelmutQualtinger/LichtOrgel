@@ -189,6 +189,23 @@
       pointer-events: none;
     }
     .caption.visible { opacity: 1; }
+    /* Laufschrift: was der Radiosender gerade spielt */
+    .ticker {
+      position: absolute;
+      top: 10px;
+      left: 0;
+      right: 0;
+      z-index: 2;
+      overflow: hidden;
+      padding: 5px 0;
+      background: rgba(6, 4, 14, .55);
+      color: #fff;
+      font-size: clamp(1rem, 2.2vw, 1.5rem);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .ticker[hidden] { display: none; }
+    .ticker span { display: inline-block; }
     /* Kleine Mandelbrot-Karte im Julia-Modus: zeigt c, Klicken/Ziehen wählt c */
     .cmap {
       position: absolute;
@@ -263,6 +280,7 @@
       <canvas id="visual-b" aria-hidden="true"></canvas>
       <canvas id="visual-gpu" aria-hidden="true" hidden></canvas>
       <p class="caption" id="caption" aria-live="polite"></p>
+      <div class="ticker" id="ticker" hidden><span></span></div>
       <div class="cmap" id="cmap" hidden data-i18n-title="tipCmap" title="Mandelbrot-Menge: Klicken oder Ziehen wählt c für die Julia-Menge"><canvas id="cmap-canvas" aria-hidden="true"></canvas><span class="cmap-mark" id="cmap-mark"></span></div>
     </div>
   </main>
@@ -3316,6 +3334,7 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
       awaitingGesture = false;
       cancelAnimationFrame(animationFrame);
       stopSpeech();
+      showTicker("");
       stream?.getTracks().forEach((track) => track.stop());
       stream = undefined;
       musicGain = undefined;
@@ -3979,6 +3998,67 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
       }
     }
 
+    // Laufschrift. Den Text im Audiostrom (ICY) darf der Browser nicht lesen (CORS), daher
+    // die Programmdaten der Sender; Bayern 3 und SWR3 bieten keine frei abrufbaren an.
+    const ticker = document.getElementById("ticker");
+    const tickerText = ticker.firstElementChild;
+    const tickerSpeed = 90; // Pixel pro Sekunde
+    const songLine = (...parts) => parts.filter(Boolean).join(" – ");
+    const getJson = async (url) => (await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(10000) })).json();
+
+    async function nowPlaying({ id }) {
+      if (radioStations.some((st) => st.id === id)) {
+        const song = (await getJson(`https://somafm.com/songs/${id}.json`)).songs?.[0];
+        return song ? songLine(song.artist, song.title) : "";
+      }
+      const orf = { oe3: "oe3", wien: "wie", vorarlberg: "vbg" }[id];
+      if (orf) {
+        const broadcast = (await getJson(`https://audioapi.orf.at/${orf}/api/json/current/live`))[0];
+        const now = Date.now();
+        const song = broadcast?.items?.findLast((item) => item.type === "M" && item.start <= now && item.end > now);
+        return song ? songLine(song.interpreter, song.title) : broadcast?.title ?? "";
+      }
+      const rsi = { rsi1: "rete-uno", rsi2: "rete-due" }[id];
+      if (rsi) {
+        const list = (await getJson(`https://il.srgssr.ch/integrationlayer/2.0/rsi/songList/radio/byChannel/${rsi}`)).songList;
+        const song = list?.find((item) => item.isPlayingNow || (Date.parse(item.date) <= Date.now() && Date.parse(item.date) + item.duration > Date.now()));
+        return song ? songLine(song.artist?.name, song.title) : "";
+      }
+      const rai = { rai1: "Rai Radio 1", rai2: "Rai Radio 2" }[id];
+      if (rai) {
+        const item = (await getJson("https://www.raiplaysound.it/palinsesto/onAir.json")).on_air?.find((c) => c.channel === rai)?.currentItem;
+        return songLine(item?.name, item?.episode_title);
+      }
+      return "";
+    }
+
+    function showTicker(text) {
+      if (text === tickerText.textContent) return; // läuft schon: nicht von vorne beginnen
+      tickerText.getAnimations().forEach((animation) => animation.cancel());
+      tickerText.textContent = text; // Fremdtext: nie als HTML einsetzen
+      ticker.hidden = !text;
+      if (!text) return;
+      const from = ticker.clientWidth;
+      const to = -tickerText.offsetWidth;
+      tickerText.animate(
+        [{ transform: `translateX(${from}px)` }, { transform: `translateX(${to}px)` }],
+        { duration: (from - to) / tickerSpeed * 1000, iterations: Infinity }
+      );
+    }
+
+    // Alle 20 s nachfragen, solange dieser Player läuft
+    async function pollTicker(station, current) {
+      if (player !== current) return;
+      try {
+        const text = await nowPlaying(station);
+        if (player !== current) return;
+        showTicker(text && `♪ ${station.name}: ${text}`);
+      } catch (error) {
+        console.warn("Laufschrift:", error);
+      }
+      setTimeout(pollTicker, 20000, station, current);
+    }
+
     async function startMusic(source) {
       if (isSynthSource(source)) return startSynth(source);
       const station = [...radioStations, ...radioChannels].find((st) => `radio:${st.id}` === source);
@@ -4057,6 +4137,7 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
         toggleButton.classList.add("stop");
         toggleButton.disabled = false;
         drawLevels();
+        if (station) void pollTicker(station, current);
       } catch (error) {
         stopAudio();
         // Ohne vorherige Interaktion verweigert der Browser die Wiedergabe
