@@ -2917,6 +2917,9 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
 
     // Musik (Synthesizer/Datei) während der Stimme weich absenken, danach wieder hochfahren
     const duckLevel = 0.25;
+    // Hier deklariert, weil setSpeech(false) schon beim Laden stopSpeech() → duckMusic() aufruft
+    let musicGain;
+
     function duckMusic(on) {
       if (!musicGain || !audioContext) return;
       const gain = musicGain.gain;
@@ -3195,7 +3198,6 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
     const fileInput = Object.assign(document.createElement("input"), { type: "file", accept: "audio/*", hidden: true });
     document.body.append(fileInput);
     let player;
-    let musicGain;
     let fileUrl;
     let fileName;
     const isSynthSource = (value) => value.startsWith("synth:");

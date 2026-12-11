@@ -10,7 +10,8 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))));
+  // Der Cache-Speicher gilt für alle Seiten unter github.io: fremde Caches (z. B. Museum) nicht anrühren
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("lichtorgel-") && key !== CACHE).map((key) => caches.delete(key)))));
   self.clients.claim();
 });
 
