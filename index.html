@@ -3227,7 +3227,9 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
     ];
     // Mehrere gleichwertige Server: Wiederverbindungen wechseln reihum
     const streamHosts = ["ice1", "ice2", "ice3", "ice4", "ice5", "ice6"];
-    const streamUrl = (station, attempt) => station.url ?? `https://${streamHosts[attempt % streamHosts.length]}.somafm.com/${station.id}-128-mp3`;
+    // ORF leitet Safari-Browser auf eine http://-Adresse um (?_ic2=…): auf einer https-Seite (github.io) blockiert das den Sender.
+    // Mit dem Parameter schon in der Anfrage antwortet der Server direkt über https.
+    const streamUrl = (station, attempt) => station.url?.includes("ors-shoutcast.at") && IS_WEBKIT ? `${station.url}?_ic2=1` : station.url ?? `https://${streamHosts[attempt % streamHosts.length]}.somafm.com/${station.id}-128-mp3`;
     let synth;
 
     let lastDevices = [];
