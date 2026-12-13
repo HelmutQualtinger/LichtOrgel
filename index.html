@@ -3343,6 +3343,7 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
       synth?.stop();
       synth = undefined;
       if (player) {
+        player.tapAbort?.abort();
         player.pause();
         player.removeAttribute("src");
         player.load();
@@ -4083,6 +4084,76 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
       setTimeout(pollTicker, 20000, station, current);
     }
 
+    // Safari/WebKit: createMediaElementSource liefert bei Live-Streams nur Stille an den Analyser
+    // (gemessen: Kontext läuft, currentTime läuft, Pegel exakt 0). Dort spielt das Audio-Element
+    // direkt, und die Visualisierung bekommt ihre Daten aus einem zweiten, selbst dekodierten Abruf.
+    const IS_WEBKIT = /AppleWebKit/.test(navigator.userAgent) && !/Chrome\/|Chromium|Edg\/|Android/.test(navigator.userAgent);
+    const MP3_BR1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+    const MP3_BR2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+    const MP3_SR = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+    function mp3FrameLength(b, i) {
+      if (b[i] !== 0xFF || (b[i + 1] & 0xE0) !== 0xE0) return 0;
+      const version = (b[i + 1] >> 3) & 3, layer = (b[i + 1] >> 1) & 3;
+      if (version === 1 || layer !== 1) return 0; // nur MPEG Layer III
+      const bi = b[i + 2] >> 4, si = (b[i + 2] >> 2) & 3;
+      if (bi === 0 || bi === 15 || si === 3) return 0;
+      const bitrate = (version === 3 ? MP3_BR1 : MP3_BR2)[bi] * 1000, rate = MP3_SR[version][si];
+      return Math.floor((version === 3 ? 144 : 72) * bitrate / rate) + ((b[i + 2] >> 1) & 1);
+    }
+    // Lädt den Sender, zerlegt ihn in MP3-Frames, dekodiert sie stückweise und schickt sie nur in den Analyser (nicht zu den Lautsprechern)
+    async function tapStream(station, current, ctx, target) {
+      const abort = new AbortController();
+      current.tapAbort = abort;
+      let attempt = 0;
+      while (player === current && ctx.state !== "closed") {
+        try {
+          const response = await fetch(streamUrl(station, attempt), { signal: abort.signal });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const reader = response.body.getReader();
+          let buf = new Uint8Array(0);
+          let t = ctx.currentTime + 0.6; // das Audio-Element braucht etwa so lange bis zum ersten Ton
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done || player !== current) break;
+            const joined = new Uint8Array(buf.length + value.length);
+            joined.set(buf);
+            joined.set(value, buf.length);
+            buf = joined;
+            let i = 0;
+            while (i + 4 < buf.length && !mp3FrameLength(buf, i)) i += 1;
+            const start = i;
+            let frames = 0;
+            while (i + 4 < buf.length) {
+              const len = mp3FrameLength(buf, i);
+              if (!len) { i += 1; continue; }
+              if (i + len > buf.length) break;
+              i += len;
+              frames += 1;
+            }
+            if (frames < 12) continue;
+            const chunk = buf.slice(start, i);
+            buf = buf.slice(i);
+            try {
+              const decoded = await ctx.decodeAudioData(chunk.buffer);
+              const source = ctx.createBufferSource();
+              source.buffer = decoded;
+              source.connect(target);
+              if (t < ctx.currentTime) t = ctx.currentTime + 0.05;
+              source.start(t);
+              t += decoded.duration;
+            } catch { /* ein defektes Stück überspringen */ }
+            // Vorsprung begrenzen: der Abruf kommt anfangs schneller als in Echtzeit
+            while (t - ctx.currentTime > 2 && player === current) await new Promise((r) => setTimeout(r, 200));
+          }
+          attempt = 0;
+        } catch (error) {
+          if (abort.signal.aborted) return;
+          attempt += 1;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+
     async function startMusic(source) {
       if (isSynthSource(source)) return startSynth(source);
       const station = [...radioStations, ...radioChannels].find((st) => `radio:${st.id}` === source);
@@ -4135,15 +4206,29 @@ void main() { outColor = shade(vec2(gl_FragCoord.x, u[0].y - gl_FragCoord.y)); }
           stopAudio();
           setStatus("errStream", false, name);
         });
-        // Musik geht durch den Analyser hörbar auf die Lautsprecher
-        sourceNode = audioContext.createMediaElementSource(current);
         analyser = audioContext.createAnalyser();
         analyser.fftSize = 1024;
         analyser.smoothingTimeConstant = 0;
-        sourceNode.connect(analyser);
-        // Lautstärke hinter dem Analyser: Absenken für die Stimme ändert die Visualisierung nicht
         musicGain = audioContext.createGain();
-        analyser.connect(musicGain).connect(speakerOut());
+        if (station && IS_WEBKIT) {
+          // Das Element spielt selbst; Absenken und Stummschalten wirken direkt auf seine Lautstärke.
+          // Der Graph endet lautlos am Ausgang, damit der Browser ihn auch wirklich abarbeitet.
+          const silent = audioContext.createGain();
+          silent.gain.value = 0;
+          analyser.connect(musicGain).connect(silent).connect(audioContext.destination);
+          const volumeTimer = setInterval(() => {
+            if (player !== current) return clearInterval(volumeTimer);
+            current.volume = Math.max(0, Math.min(1, musicGain.gain.value));
+            current.muted = !!embed?.muted;
+          }, 100);
+          void tapStream(station, current, audioContext, analyser);
+        } else {
+          // Musik geht durch den Analyser hörbar auf die Lautsprecher
+          sourceNode = audioContext.createMediaElementSource(current);
+          sourceNode.connect(analyser);
+          // Lautstärke hinter dem Analyser: Absenken für die Stimme ändert die Visualisierung nicht
+          analyser.connect(musicGain).connect(speakerOut());
+        }
         levelOffsetDb = systemOffsetDb;
         stream = new MediaStream(); // leerer Merker „Audio läuft“ für Start/Stopp und Auto-Modus
         await Promise.race([audioContext.resume(), new Promise((resolve) => setTimeout(resolve, 300))]);
